@@ -48,6 +48,7 @@ public sealed class CollisionCalculatorManager : MonoBehaviour {
     private NativeList<CollisionData> RaycastDataList;
     private static JobHandle CollisionJobHandle;
     public static bool FixedUpdateRan;
+    private static int LastSkinnedFrame;
 
     private void OnEnable() {
         if (AnyExists) {
@@ -115,6 +116,7 @@ public sealed class CollisionCalculatorManager : MonoBehaviour {
 
         if (!HasRaycast && !HasCollision) {
             JH.Complete();
+            LastSkinnedFrame = Time.frameCount;
             FixedUpdateRan = false;
             return;
         }
@@ -156,9 +158,53 @@ public sealed class CollisionCalculatorManager : MonoBehaviour {
         }
     }
 
+    public bool RaycastNow(double3 From, double3 To, out CollisionResult Result) {
+        if (FixedUpdateRan) {
+            CollectAndProcess();
+        }
+        NativeList<CollisionData> Raycast = new NativeList<CollisionData>(1, Allocator.TempJob);
+        
+        Raycast.Add(new CollisionData() { CurrentPosition = To, LastPosition = From, Type = ColliderType.Point });
+        
+        CollisionCheckingJob CollisionCheckingJob = new CollisionCheckingJob();
+        CollisionCheckingJob.DT = Time.fixedDeltaTime;
+        for (var SKIndex = 0; SKIndex < ActiveDoublePrecisionCPUSkinners.Count; SKIndex++) {
+            CollisionCheckingJob.SKIndex = SKIndex;
+            DoublePrecisionCPUSkinner SK = ActiveDoublePrecisionCPUSkinners[SKIndex];
+            for (var MSKMIndex = 0; MSKMIndex < SK.SkinnedMeshes.Length; MSKMIndex++) {
+                CollisionCheckingJob.MSKMIndex = MSKMIndex;
+                ManualSkinnedMesh MSKM = SK.SkinnedMeshes[MSKMIndex];
+
+                NativeDataHolder NH = MSKM.NativeDataHolder;
+
+                NH.CollisionResult.Clear();
+                NH.RaycastResult.Clear();
+
+                CollisionCheckingJob.Bounds = NH.PartialBounds;
+                CollisionCheckingJob.InfluenceBoneArray = MSKM.InfluenceBoneArray;
+                CollisionCheckingJob.BoneBounds = NH.BoneBounds;
+
+                CollisionCheckingJob.BoneToTriangles = NH.BoneToTriangles;
+
+
+                CollisionCheckingJob.SkinnedPositionsDouble = NH.SkinnedPositionsDouble;
+                CollisionCheckingJob.SkinnedPositionsDoubleLastFrame = NH.SkinnedPositionsDoubleLastFrame;
+                CollisionCheckingJob.Triangles = NH.Triangles;
+
+                CollisionCheckingJob.CollisionDataList = Raycast;
+                CollisionCheckingJob.CollisionResult = NH.RaycastResult.AsParallelWriter();
+                CollisionCheckingJob.Schedule(1, 1).Complete();
+            }
+        }
+        Raycast.Dispose();
+
+
+    }
+
     public static void CollectAndProcess() {
         FixedUpdateRan = false;
         CollisionJobHandle.Complete();
+        LastSkinnedFrame = Time.frameCount;
 
         foreach (var T in LastTestCollidables) {
             T.PrepareToCollect();
