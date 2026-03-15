@@ -1,0 +1,11 @@
+*.csproj
+*.xml
+/Library
+/Logs
+/obj
+Packages/packages-lock.json
+/ProjectSettings
+/Temp
+/UserSettings
+*.sln
+*.user
