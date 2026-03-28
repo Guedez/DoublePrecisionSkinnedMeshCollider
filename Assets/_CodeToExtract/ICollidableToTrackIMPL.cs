@@ -10,7 +10,7 @@ public sealed class ICollidableToTrackIMPL : MonoBehaviour, ICollidableToTrack {
     public CollisionData CollisionData;
 
     private void OnEnable() {
-        CollisionCalculatorManager.TrackingCollidables.Add(this);
+        CollisionCalculatorManager.Track(this);
         Tracking = true;
     }
 
@@ -20,7 +20,7 @@ public sealed class ICollidableToTrackIMPL : MonoBehaviour, ICollidableToTrack {
 
     private void Untrack() {
         if (Tracking) {
-            CollisionCalculatorManager.TrackingCollidables.Remove(this);
+            CollisionCalculatorManager.Untrack(this);
             Tracking = false;
         }
     }
@@ -96,13 +96,13 @@ public sealed class ICollidableToTrackIMPL : MonoBehaviour, ICollidableToTrack {
                 if (LegTurn == 3) LegTurn = 0;
                 switch (LegTurn) {
                     case 0:
-                        CollisionCalculatorManager.Raycast.Add(new RaycastRequest(P1 + N1 + Move, -AVGN, 4, Arm1.SetTarget));
+                        CollisionCalculatorManager.QueuedRaycast(new RaycastRequest(P1 + N1 + Move, -AVGN, 4, Arm1.SetTarget));
                         break;
                     case 1:
-                        CollisionCalculatorManager.Raycast.Add(new RaycastRequest(P2 + N2 + Move, -AVGN, 4, Arm2.SetTarget));
+                        CollisionCalculatorManager.QueuedRaycast(new RaycastRequest(P2 + N2 + Move, -AVGN, 4, Arm2.SetTarget));
                         break;
                     case 2:
-                        CollisionCalculatorManager.Raycast.Add(new RaycastRequest(P3 + N3 + Move, -AVGN, 4, Arm3.SetTarget));
+                        CollisionCalculatorManager.QueuedRaycast(new RaycastRequest(P3 + N3 + Move, -AVGN, 4, Arm3.SetTarget));
                         break;
                 }
             }
@@ -157,7 +157,7 @@ public sealed class ICollidableToTrackIMPL : MonoBehaviour, ICollidableToTrack {
                 double3 edgeAC = _C - _A;
                 double3 normalDouble = math.cross(edgeAB, edgeAC);
                 float3 normal = math.normalize((float3)normalDouble);
-                float3 v_triangle = (float3)C.TriangleSpeed;
+                float3 v_triangle = (float3)C.TriangleDelta;
                 float3 v_r = R.linearVelocity;
                 float3 v_rel = v_r - v_triangle;
                 float v_rel_normal = math.dot(v_rel, normal);
@@ -199,9 +199,9 @@ public sealed class ICollidableToTrackIMPL : MonoBehaviour, ICollidableToTrack {
                 // Debug.DrawLine((float3)TB, (float3)(TB - normal * 4), Color.red, 4);
                 // Debug.DrawLine((float3)TC, (float3)(TC - normal * 4), Color.red, 4);
 
-                CollisionCalculatorManager.Raycast.Add(new RaycastRequest(TA, -normal, 4, Arm1.SetTarget));
-                CollisionCalculatorManager.Raycast.Add(new RaycastRequest(TB, -normal, 4, Arm2.SetTarget));
-                CollisionCalculatorManager.Raycast.Add(new RaycastRequest(TC, -normal, 4, Arm3.SetTarget));
+                CollisionCalculatorManager.QueuedRaycast(new RaycastRequest(TA, -normal, 4, Arm1.SetTarget));
+                CollisionCalculatorManager.QueuedRaycast(new RaycastRequest(TB, -normal, 4, Arm2.SetTarget));
+                CollisionCalculatorManager.QueuedRaycast(new RaycastRequest(TC, -normal, 4, Arm3.SetTarget));
                 Destroy(GetComponent<Rigidbody>());
             } else {
                 StickTriangleBarycentric = TriangleBarycentric;

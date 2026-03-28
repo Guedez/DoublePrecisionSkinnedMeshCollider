@@ -9,9 +9,10 @@ using UnityEngine;
 
 
 public sealed class DoublePrecisionCPUSkinner : MonoBehaviour {
-    private int Version;
-    private int LastVersion;
+    private byte SkinnedVersion;
+    private byte LastSkinnedVersion;
 
+    private byte SkinnedMeshesVersion;
     public SkinnedMeshRenderer[] Original_SMR;
     public ManualSkinnedMesh[] SkinnedMeshes;
 
@@ -42,29 +43,10 @@ public sealed class DoublePrecisionCPUSkinner : MonoBehaviour {
     static readonly ProfilerMarker ArmatureCheck = new ProfilerMarker("DoublePrecisionCPUSkinner.ArmatureCheck");
 
     private void OnEnable() {
-        CollisionCalculatorManager.ActiveDoublePrecisionCPUSkinners.Add(this);
+        CollisionCalculatorManager.Register(this);
         _LastFrameVisualizer = Visualizer;
         using (Initialization.Auto()) {
-            Original_SMR = GetComponentsInChildren<SkinnedMeshRenderer>();
-            List<ManualSkinnedMesh> LSkinnedMeshes = new List<ManualSkinnedMesh>();
-            JobHandle COMB = default;
-            foreach (SkinnedMeshRenderer smr in Original_SMR) {
-                if (Visualizer) smr.enabled = false;
-                ManualSkinnedMesh ManualSkinnedMesh = new ManualSkinnedMesh();
-                COMB = JobHandle.CombineDependencies(COMB, ManualSkinnedMesh.Initialize(smr, Visualizer, UseUnityMeshCollider, MinBoneInfluence));
-                LSkinnedMeshes.Add(ManualSkinnedMesh);
-            }
-            SkinnedMeshes = LSkinnedMeshes.ToArray();
-            COMB.Complete();
-
-            foreach (ManualSkinnedMesh SkinnedMesh in SkinnedMeshes) {
-                SkinnedMesh.InfluenceBoneArray = new NativeList<short>(0, Allocator.Persistent);
-                (NativeArray<int>, int) K = SkinnedMesh.NativeDataHolder.BoneToTriangles.GetUniqueKeyArray(Allocator.TempJob);
-                for (int i = 0; i < K.Item2; i++) {
-                    SkinnedMesh.InfluenceBoneArray.Add((short)K.Item1[i]);
-                }
-                K.Item1.Dispose();
-            }
+            SetMeshes();
         }
 
         if (AutoTestArmature) {
@@ -123,6 +105,29 @@ public sealed class DoublePrecisionCPUSkinner : MonoBehaviour {
         }
     }
 
+    private void SetMeshes() {
+        Original_SMR = GetComponentsInChildren<SkinnedMeshRenderer>();
+        List<ManualSkinnedMesh> LSkinnedMeshes = new List<ManualSkinnedMesh>();
+        JobHandle COMB = default;
+        foreach (SkinnedMeshRenderer smr in Original_SMR) {
+            if (Visualizer) smr.enabled = false;
+            ManualSkinnedMesh ManualSkinnedMesh = new ManualSkinnedMesh();
+            COMB = JobHandle.CombineDependencies(COMB, ManualSkinnedMesh.Initialize(smr, Visualizer, UseUnityMeshCollider, MinBoneInfluence));
+            LSkinnedMeshes.Add(ManualSkinnedMesh);
+        }
+        SkinnedMeshes = LSkinnedMeshes.ToArray();
+        SkinnedMeshesVersion++;
+        COMB.Complete();
+        foreach (ManualSkinnedMesh SkinnedMesh in SkinnedMeshes) {
+            SkinnedMesh.InfluenceBoneArray = new NativeList<short>(0, Allocator.Persistent);
+            (NativeArray<int>, int) K = SkinnedMesh.NativeDataHolder.BoneToTriangles.GetUniqueKeyArray(Allocator.TempJob);
+            for (int i = 0; i < K.Item2; i++) {
+                SkinnedMesh.InfluenceBoneArray.Add((short)K.Item1[i]);
+            }
+            K.Item1.Dispose();
+        }
+    }
+
     private bool _LastFrameVisualizer;
     private bool _LastFrameUseUnityMeshCollider;
 
@@ -143,8 +148,8 @@ public sealed class DoublePrecisionCPUSkinner : MonoBehaviour {
             OnEnable();
             ManualSkinnedMesh.Reinitializing = false;
         }
-        if (LastVersion != Version) {
-            LastVersion = Version;
+        if (LastSkinnedVersion != SkinnedVersion) {
+            LastSkinnedVersion = SkinnedVersion;
             if (Visualizer || UseUnityMeshCollider) {
                 foreach (ManualSkinnedMesh ManualSkinnedMesh in SkinnedMeshes) {
                     ManualSkinnedMesh.Mesh.SetVertices(ManualSkinnedMesh.NativeDataHolder.SkinnedPositionsFloat);
@@ -203,7 +208,7 @@ public sealed class DoublePrecisionCPUSkinner : MonoBehaviour {
     }
 
     public JobHandle Skin() {
-        Version++;
+        SkinnedVersion++;
         foreach (ManualSkinnedMesh ManualSkinnedMesh in SkinnedMeshes) {
             NativeDataHolder NDH = ManualSkinnedMesh.NativeDataHolder;
             (NDH.SkinnedPositionsDoubleLastFrame, NDH.SkinnedPositionsDouble) = (NDH.SkinnedPositionsDouble, NDH.SkinnedPositionsDoubleLastFrame); //Decomposition swap
@@ -306,7 +311,7 @@ public sealed class DoublePrecisionCPUSkinner : MonoBehaviour {
     }
 
     private void OnDisable() {
-        CollisionCalculatorManager.ActiveDoublePrecisionCPUSkinners.Remove(this);
+        CollisionCalculatorManager.Unregister(this);
         foreach (ManualSkinnedMesh ManualSkinnedMesh in SkinnedMeshes) {
             ManualSkinnedMesh.Original.enabled = true;
             ManualSkinnedMesh.Dispose();
@@ -393,5 +398,16 @@ public sealed class DoublePrecisionCPUSkinner : MonoBehaviour {
             Debug.DrawLine(prev, current, col, dur);
             prev = current;
         }
+    }
+
+    public ManualSkinnedMesh GetMesh(int MSKMIndex, byte MSKMVersion) {
+        if (SkinnedMeshesVersion != MSKMVersion) {
+            throw new Exception("Index no longer valid. The list of tracked SkinnedMeshes has changed");
+        }
+        return SkinnedMeshes[MSKMIndex];
+    }
+
+    public byte GetVersion() {
+        return SkinnedMeshesVersion;
     }
 }

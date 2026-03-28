@@ -6,16 +6,56 @@ using Unity.Burst;
 using Unity.Collections;
 using Unity.Jobs;
 using Unity.Mathematics;
+using Unity.Profiling;
 using UnityEngine;
 
 public struct CollisionResult {
+    //Which DoublePrecisionCPUSkinner was hit
     public int SKIndex;
+    public byte SKVersion;
+
+    //Which SkinnedMeshes in the DoublePrecisionCPUSkinner was hit
     public int MSKMIndex;
+    public byte MSKMVersion;
+
+    //Which Triangle was hit
     public int TriangleIndex;
-    public double3 TriangleBarycentric;
-    public int ColliderIndex;
-    public double3 TriangleSpeed;
     public double Distance;
+
+    //Position in the hit triangle
+    public double3 TriangleBarycentric;
+
+    //Triangle movement since last frame
+    public double3 TriangleDelta;
+
+    //For internal use, to known whom to report the result
+    internal int ColliderIndex;
+
+    public List<Transform> GetBonesHit() {
+        ManualSkinnedMesh Mesh = GetMesh();
+        NativeDataHolder NDH = Mesh.NativeDataHolder;
+        List<Transform> Bones = new List<Transform>();
+        if (NDH.TriangleToBones.TryGetFirstValue(TriangleIndex, out int R, out NativeParallelMultiHashMapIterator<int> IT)) {
+            Bones.Add(Mesh.Original.bones[R]);
+            while (NDH.TriangleToBones.TryGetNextValue(out R, ref IT)) {
+                Bones.Add(Mesh.Original.bones[R]);
+            }
+        }
+        return Bones;
+    }
+
+    public Vector3 Position() {
+        ManualSkinnedMesh Mesh = GetMesh();
+        NativeDataHolder NDH = Mesh.NativeDataHolder;
+        double3 _A = NDH.SkinnedPositionsDouble[NDH.Triangles[TriangleIndex * 3 + 0]];
+        double3 _B = NDH.SkinnedPositionsDouble[NDH.Triangles[TriangleIndex * 3 + 1]];
+        double3 _C = NDH.SkinnedPositionsDouble[NDH.Triangles[TriangleIndex * 3 + 2]];
+        return (float3)(TriangleBarycentric.x * _A + TriangleBarycentric.y * _B + TriangleBarycentric.z * _C);
+    }
+
+    public ManualSkinnedMesh GetMesh() {
+        return CollisionCalculatorManager.GetMesh(SKIndex, MSKMIndex, SKVersion, MSKMVersion);
+    }
 }
 
 public class RaycastRequest {
@@ -37,13 +77,14 @@ public struct RaycastRequestS {
 }
 
 public sealed class CollisionCalculatorManager : MonoBehaviour {
-    public bool AnyExists = false;
-    public static readonly List<DoublePrecisionCPUSkinner> ActiveDoublePrecisionCPUSkinners = new List<DoublePrecisionCPUSkinner>();
-    public static readonly List<ICollidableToTrack> TrackingCollidables = new List<ICollidableToTrack>();
-    public static readonly List<ICollidableToTrack> LastTestCollidables = new List<ICollidableToTrack>();
-    public static readonly List<RaycastRequest> Raycast = new List<RaycastRequest>();
-    public static readonly List<Action<ManualSkinnedMesh, int, double3, CollisionResult>> LastTestRaycastCallbacks = new List<Action<ManualSkinnedMesh, int, double3, CollisionResult>>();
-    public static CollisionResult[] RaycastCollectionList = new CollisionResult[128]; //Why only done to raycasts? Manually collecting collisions for colliders can be used to detect pinching, raycasts don't need that
+    private bool AnyExists = false;
+    private static byte ActiveDoublePrecisionCPUSkinnersVersion;
+    private static readonly List<DoublePrecisionCPUSkinner> ActiveDoublePrecisionCPUSkinners = new List<DoublePrecisionCPUSkinner>();
+    private static readonly List<ICollidableToTrack> TrackingCollidables = new List<ICollidableToTrack>();
+    private static readonly List<ICollidableToTrack> LastTestCollidables = new List<ICollidableToTrack>();
+    private static readonly List<RaycastRequest> Raycast = new List<RaycastRequest>();
+    private static readonly List<Action<ManualSkinnedMesh, int, double3, CollisionResult>> LastTestRaycastCallbacks = new List<Action<ManualSkinnedMesh, int, double3, CollisionResult>>();
+    private static CollisionResult[] RaycastCollectionList = new CollisionResult[128]; //Why only done to raycasts? Manually collecting collisions for colliders can be used to detect pinching, raycasts don't need that
     private NativeList<CollisionData> CollisionDataList;
     private NativeList<CollisionData> RaycastDataList;
     private static JobHandle CollisionJobHandle;
@@ -123,9 +164,11 @@ public sealed class CollisionCalculatorManager : MonoBehaviour {
         CollisionJobHandle = default;
         for (var SKIndex = 0; SKIndex < ActiveDoublePrecisionCPUSkinners.Count; SKIndex++) {
             CollisionCheckingJob.SKIndex = SKIndex;
+            CollisionCheckingJob.SKVersion = ActiveDoublePrecisionCPUSkinnersVersion;
             DoublePrecisionCPUSkinner SK = ActiveDoublePrecisionCPUSkinners[SKIndex];
             for (var MSKMIndex = 0; MSKMIndex < SK.SkinnedMeshes.Length; MSKMIndex++) {
                 CollisionCheckingJob.MSKMIndex = MSKMIndex;
+                CollisionCheckingJob.MSKMVersion = SK.GetVersion();
                 ManualSkinnedMesh MSKM = SK.SkinnedMeshes[MSKMIndex];
 
                 NativeDataHolder NH = MSKM.NativeDataHolder;
@@ -158,47 +201,67 @@ public sealed class CollisionCalculatorManager : MonoBehaviour {
         }
     }
 
-    public bool RaycastNow(double3 From, double3 To, out CollisionResult Result) {
-        if (FixedUpdateRan) {
-            CollectAndProcess();
-        }
-        NativeList<CollisionData> Raycast = new NativeList<CollisionData>(1, Allocator.TempJob);
-        
-        Raycast.Add(new CollisionData() { CurrentPosition = To, LastPosition = From, Type = ColliderType.Point });
-        
-        CollisionCheckingJob CollisionCheckingJob = new CollisionCheckingJob();
-        CollisionCheckingJob.DT = Time.fixedDeltaTime;
-        for (var SKIndex = 0; SKIndex < ActiveDoublePrecisionCPUSkinners.Count; SKIndex++) {
-            CollisionCheckingJob.SKIndex = SKIndex;
-            DoublePrecisionCPUSkinner SK = ActiveDoublePrecisionCPUSkinners[SKIndex];
-            for (var MSKMIndex = 0; MSKMIndex < SK.SkinnedMeshes.Length; MSKMIndex++) {
-                CollisionCheckingJob.MSKMIndex = MSKMIndex;
-                ManualSkinnedMesh MSKM = SK.SkinnedMeshes[MSKMIndex];
+    static readonly ProfilerMarker Initialization = new ProfilerMarker("RaycastNow");
+    static readonly ProfilerMarker CollisionCheckInstantBurstedMarker = new ProfilerMarker("CollisionCheckInstantBursted.Raycast");
 
-                NativeDataHolder NH = MSKM.NativeDataHolder;
-
-                NH.CollisionResult.Clear();
-                NH.RaycastResult.Clear();
-
-                CollisionCheckingJob.Bounds = NH.PartialBounds;
-                CollisionCheckingJob.InfluenceBoneArray = MSKM.InfluenceBoneArray;
-                CollisionCheckingJob.BoneBounds = NH.BoneBounds;
-
-                CollisionCheckingJob.BoneToTriangles = NH.BoneToTriangles;
-
-
-                CollisionCheckingJob.SkinnedPositionsDouble = NH.SkinnedPositionsDouble;
-                CollisionCheckingJob.SkinnedPositionsDoubleLastFrame = NH.SkinnedPositionsDoubleLastFrame;
-                CollisionCheckingJob.Triangles = NH.Triangles;
-
-                CollisionCheckingJob.CollisionDataList = Raycast;
-                CollisionCheckingJob.CollisionResult = NH.RaycastResult.AsParallelWriter();
-                CollisionCheckingJob.Schedule(1, 1).Complete();
+    public static bool RaycastNow(double3 From, double3 To, float MaxDistance, out CollisionResult Result) {
+        using (Initialization.Auto()) {
+            Result = default;
+            double ClosestHit = double.MaxValue;
+            bool AnyHit = false;
+            if (FixedUpdateRan) {
+                CollectAndProcess();
             }
+            NativeList<CollisionData> Raycast = new NativeList<CollisionData>(1, Allocator.TempJob);
+
+            Raycast.Add(new CollisionData() { CurrentPosition = To, LastPosition = From, Type = ColliderType.Point });
+
+            CollisionCheckingJob CollisionCheckingJob = new CollisionCheckingJob();
+            CollisionCheckingJob.DT = Time.fixedDeltaTime;
+            for (var SKIndex = 0; SKIndex < ActiveDoublePrecisionCPUSkinners.Count; SKIndex++) {
+                CollisionCheckingJob.SKIndex = SKIndex;
+                CollisionCheckingJob.SKVersion = ActiveDoublePrecisionCPUSkinnersVersion;
+                DoublePrecisionCPUSkinner SK = ActiveDoublePrecisionCPUSkinners[SKIndex];
+                for (var MSKMIndex = 0; MSKMIndex < SK.SkinnedMeshes.Length; MSKMIndex++) {
+                    CollisionCheckingJob.MSKMIndex = MSKMIndex;
+                    CollisionCheckingJob.MSKMVersion = SK.GetVersion();
+                    ManualSkinnedMesh MSKM = SK.SkinnedMeshes[MSKMIndex];
+
+                    NativeDataHolder NH = MSKM.NativeDataHolder;
+
+                    NH.CollisionResult.Clear();
+                    NH.RaycastResult.Clear();
+
+                    CollisionCheckingJob.Bounds = NH.PartialBounds;
+                    CollisionCheckingJob.InfluenceBoneArray = MSKM.InfluenceBoneArray;
+                    CollisionCheckingJob.BoneBounds = NH.BoneBounds;
+
+                    CollisionCheckingJob.BoneToTriangles = NH.BoneToTriangles;
+
+
+                    CollisionCheckingJob.SkinnedPositionsDouble = NH.SkinnedPositionsDouble;
+                    CollisionCheckingJob.SkinnedPositionsDoubleLastFrame = NH.SkinnedPositionsDoubleLastFrame;
+                    CollisionCheckingJob.Triangles = NH.Triangles;
+
+                    CollisionCheckingJob.CollisionDataList = Raycast;
+                    CollisionCheckingJob.CollisionResult = NH.RaycastResult.AsParallelWriter();
+                    CollisionResult C;
+                    using (CollisionCheckInstantBurstedMarker.Auto()) {
+                        if (CollisionCheckInstantBursted.Raycast(ref CollisionCheckingJob, out C)) {
+                            if (C.Distance < MaxDistance) { //manual collection is done to enable pinching to be detected, which I don't, but it's possible to
+                                if (C.Distance < ClosestHit) { //manual collection is done to enable pinching to be detected, which I don't, but it's possible to
+                                    ClosestHit = C.Distance;
+                                    Result = C;
+                                    AnyHit = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Raycast.Dispose();
+            return AnyHit;
         }
-        Raycast.Dispose();
-
-
     }
 
     public static void CollectAndProcess() {
@@ -241,7 +304,30 @@ public sealed class CollisionCalculatorManager : MonoBehaviour {
     }
 
     [BurstCompile(FloatPrecision.High, FloatMode.Fast, OptimizeFor = OptimizeFor.Performance)]
-    private struct CollisionCheckingJob : IJobParallelFor {
+    public static class CollisionCheckInstantBursted {
+        [BurstCompile(FloatPrecision.High, FloatMode.Fast, OptimizeFor = OptimizeFor.Performance)]
+        public static bool Raycast(ref CollisionCheckingJob Job, out CollisionResult Result) {
+            Result = default;
+            if (Job.GetClosestCollision(0, out double ClosestCollision, out int CTriangleIndex, out double3 CBary)) {
+                double3 triangleSpeed = Job.GetCollisionData(CTriangleIndex);
+                Result = new CollisionResult() {
+                    ColliderIndex = 0,
+                    MSKMIndex = Job.MSKMIndex,
+                    SKIndex = Job.SKIndex,
+                    SKVersion = Job.SKVersion,
+                    MSKMVersion = Job.MSKMVersion,
+                    TriangleIndex = CTriangleIndex,
+                    TriangleBarycentric = CBary,
+                    TriangleDelta = triangleSpeed,
+                    Distance = ClosestCollision
+                };
+            }
+            return false;
+        }
+    }
+
+    [BurstCompile(FloatPrecision.High, FloatMode.Fast, OptimizeFor = OptimizeFor.Performance)]
+    public struct CollisionCheckingJob : IJobParallelFor {
         public int SKIndex;
         public int MSKMIndex;
         public float DT;
@@ -254,8 +340,57 @@ public sealed class CollisionCalculatorManager : MonoBehaviour {
         [ReadOnly] public NativeArray<int> Triangles;
         [ReadOnly] public NativeArray<double3> SkinnedPositionsDoubleLastFrame;
         [ReadOnly] public NativeArray<double3> SkinnedPositionsDouble;
+        [ReadOnly] public byte SKVersion;
+        [ReadOnly] public byte MSKMVersion;
 
+        [BurstCompile]
         public void Execute(int Collider) {
+            if (GetClosestCollision(Collider, out double ClosestCollision, out int CTriangleIndex, out double3 CBary)) {
+                double3 triangleSpeed = GetCollisionData(CTriangleIndex);
+
+                CollisionResult.AddNoResize(new CollisionResult() {
+                    ColliderIndex = Collider,
+                    MSKMIndex = MSKMIndex,
+                    SKIndex = SKIndex,
+                    SKVersion = SKVersion,
+                    MSKMVersion = MSKMVersion,
+                    TriangleIndex = CTriangleIndex,
+                    TriangleBarycentric = CBary,
+                    TriangleDelta = triangleSpeed,
+                    Distance = ClosestCollision
+                });
+            }
+        }
+
+        public double3 GetCollisionData(int CTriangleIndex) {
+            double3 A = SkinnedPositionsDouble[Triangles[CTriangleIndex * 3 + 0]];
+            double3 B = SkinnedPositionsDouble[Triangles[CTriangleIndex * 3 + 1]];
+            double3 C = SkinnedPositionsDouble[Triangles[CTriangleIndex * 3 + 2]];
+            double3 A2 = SkinnedPositionsDoubleLastFrame[Triangles[CTriangleIndex * 3 + 0]];
+            double3 B2 = SkinnedPositionsDoubleLastFrame[Triangles[CTriangleIndex * 3 + 1]];
+            double3 C2 = SkinnedPositionsDoubleLastFrame[Triangles[CTriangleIndex * 3 + 2]];
+
+            double3 velA = A - A2;
+            double3 velB = B - B2;
+            double3 velC = C - C2;
+
+#if !DISABLE_DEBUG_LINES
+            Debug.DrawLine((float3)A, (float3)B, Color.yellow);
+            Debug.DrawLine((float3)B, (float3)C, Color.yellow);
+            Debug.DrawLine((float3)C, (float3)A, Color.yellow);
+            Debug.DrawLine((float3)A2, (float3)B2, Color.yellow);
+            Debug.DrawLine((float3)B2, (float3)C2, Color.yellow);
+            Debug.DrawLine((float3)C2, (float3)A2, Color.yellow);
+#endif
+
+            double3 triangleSpeed = (velA + velB + velC) / 3.0 / DT;
+            return triangleSpeed;
+        }
+
+        public bool GetClosestCollision(int Collider, out double ClosestCollision, out int CTriangleIndex, out double3 CBary) {
+            ClosestCollision = default;
+            CTriangleIndex = default;
+            CBary = default;
             CollisionData CD = CollisionDataList[Collider];
             double3 LP = CD.LastPosition;
             double3 CP = CD.CurrentPosition;
@@ -264,13 +399,13 @@ public sealed class CollisionCalculatorManager : MonoBehaviour {
                 double3x2 C = CD.GetCapsulePoints;
                 Width += math.length(C.c0 - C.c1);
             }
-            if (!CollisionUtils.LineSegmentIntersectsOrInsideAABB(LP, CP, Bounds[0], Width)) return;
+            if (!CollisionUtils.LineSegmentIntersectsOrInsideAABB(LP, CP, Bounds[0], Width)) return false;
 #if !DISABLE_DEBUG_LINES
             Debug.DrawLine((float3)CD.LastPosition, (float3)CD.CurrentPosition, Color.blue);
 #endif
-            double ClosestCollision = double.PositiveInfinity;
-            int CTriangleIndex = -1;
-            double3 CBary = default;
+            ClosestCollision = double.PositiveInfinity;
+            CTriangleIndex = -1;
+            CBary = default;
             foreach (short _B in InfluenceBoneArray) {
                 switch (CD.Type) {
                     case ColliderType.Point: //Test Line triangle collisions 3 times for multiple circunstances
@@ -305,39 +440,7 @@ public sealed class CollisionCalculatorManager : MonoBehaviour {
                         break;
                 }
             }
-            if (CTriangleIndex != -1) {
-                double3 A = SkinnedPositionsDouble[Triangles[CTriangleIndex * 3 + 0]];
-                double3 B = SkinnedPositionsDouble[Triangles[CTriangleIndex * 3 + 1]];
-                double3 C = SkinnedPositionsDouble[Triangles[CTriangleIndex * 3 + 2]];
-                double3 A2 = SkinnedPositionsDoubleLastFrame[Triangles[CTriangleIndex * 3 + 0]];
-                double3 B2 = SkinnedPositionsDoubleLastFrame[Triangles[CTriangleIndex * 3 + 1]];
-                double3 C2 = SkinnedPositionsDoubleLastFrame[Triangles[CTriangleIndex * 3 + 2]];
-
-                double3 velA = A - A2;
-                double3 velB = B - B2;
-                double3 velC = C - C2;
-
-                double3 triangleSpeed = (velA + velB + velC) / 3.0 / DT;
-
-#if !DISABLE_DEBUG_LINES
-                Debug.DrawLine((float3)A, (float3)B, Color.yellow);
-                Debug.DrawLine((float3)B, (float3)C, Color.yellow);
-                Debug.DrawLine((float3)C, (float3)A, Color.yellow);
-                Debug.DrawLine((float3)A2, (float3)B2, Color.yellow);
-                Debug.DrawLine((float3)B2, (float3)C2, Color.yellow);
-                Debug.DrawLine((float3)C2, (float3)A2, Color.yellow);
-#endif
-
-                CollisionResult.AddNoResize(new CollisionResult() {
-                    ColliderIndex = Collider,
-                    MSKMIndex = MSKMIndex,
-                    SKIndex = SKIndex,
-                    TriangleIndex = CTriangleIndex,
-                    TriangleBarycentric = CBary,
-                    TriangleSpeed = triangleSpeed,
-                    Distance = ClosestCollision
-                });
-            }
+            return CTriangleIndex != -1;
         }
 
         //Point triangle test
@@ -345,7 +448,13 @@ public sealed class CollisionCalculatorManager : MonoBehaviour {
             double3 A = SkinnedPositionsDouble[Triangles[T * 3 + 0]];
             double3 B = SkinnedPositionsDouble[Triangles[T * 3 + 1]];
             double3 C = SkinnedPositionsDouble[Triangles[T * 3 + 2]];
-            bool earlyOut1 = SweptTriangleCollisions.EarlyOut(A, B, C, LP, CP);
+            double3x2 bounds = new double3x2(A, A);
+            bounds.c0 = math.min(bounds.c0, B);
+            bounds.c1 = math.max(bounds.c1, B);
+            bounds.c0 = math.min(bounds.c0, C);
+            bounds.c1 = math.max(bounds.c1, C);
+            
+            bool earlyOut1 = SweptTriangleCollisions.EarlyOut(A, B, C, LP, CP) || !CollisionUtils.LineSegmentIntersectsOrInsideAABB(LP, CP, bounds);
             bool HitEither = false;
             if (!earlyOut1) { //Ray from past position to current against current skinned frame
                 if (SweptTriangleCollisions.TryLineSegmentTriangleCollision(LP, CP, A, B, C, out double3 Bary, out double CT)) {
@@ -367,7 +476,13 @@ public sealed class CollisionCalculatorManager : MonoBehaviour {
             double3 A2 = SkinnedPositionsDoubleLastFrame[Triangles[T * 3 + 0]];
             double3 B2 = SkinnedPositionsDoubleLastFrame[Triangles[T * 3 + 1]];
             double3 C2 = SkinnedPositionsDoubleLastFrame[Triangles[T * 3 + 2]];
-            bool earlyOut2 = SweptTriangleCollisions.EarlyOut(A2, B2, C2, LP, CP);
+            
+            bounds = new double3x2(A2, A2);
+            bounds.c0 = math.min(bounds.c0, B2);
+            bounds.c1 = math.max(bounds.c1, B2);
+            bounds.c0 = math.min(bounds.c0, C2);
+            bounds.c1 = math.max(bounds.c1, C2);
+            bool earlyOut2 = SweptTriangleCollisions.EarlyOut(A2, B2, C2, LP, CP) || !CollisionUtils.LineSegmentIntersectsOrInsideAABB(LP, CP, bounds);
             if (!earlyOut2) { //Ray from past position to current against previous skinned frame
                 if (SweptTriangleCollisions.TryLineSegmentTriangleCollision(LP, CP, A2, B2, C2, out double3 Bary, out double CT)) {
                     if (CT < ClosestCollision) {
@@ -467,5 +582,34 @@ public sealed class CollisionCalculatorManager : MonoBehaviour {
             }
             return ClosestCollision;
         }
+    }
+
+    public static void Track(ICollidableToTrackIMPL ToTrack) {
+        TrackingCollidables.Add(ToTrack);
+    }
+
+    public static void Untrack(ICollidableToTrackIMPL ToUntrack) {
+        TrackingCollidables.Remove(ToUntrack);
+    }
+
+    public static void QueuedRaycast(RaycastRequest RaycastRequest) {
+        Raycast.Add(RaycastRequest);
+    }
+
+    public static ManualSkinnedMesh GetMesh(int SKIndex, int MSKMIndex, byte SKVersion, byte MSKMVersion) {
+        if (SKVersion != ActiveDoublePrecisionCPUSkinnersVersion) {
+            throw new Exception("Index no longer valid. The list of tracked DoublePrecisionCPUSkinners has changed");
+        }
+        return ActiveDoublePrecisionCPUSkinners[SKIndex].GetMesh(MSKMIndex, MSKMVersion);
+    }
+
+    public static void Register(DoublePrecisionCPUSkinner DoublePrecisionCPUSkinner) {
+        ActiveDoublePrecisionCPUSkinners.Add(DoublePrecisionCPUSkinner);
+        ActiveDoublePrecisionCPUSkinnersVersion++;
+    }
+
+    public static void Unregister(DoublePrecisionCPUSkinner DoublePrecisionCPUSkinner) {
+        ActiveDoublePrecisionCPUSkinners.Remove(DoublePrecisionCPUSkinner);
+        ActiveDoublePrecisionCPUSkinnersVersion++;
     }
 }

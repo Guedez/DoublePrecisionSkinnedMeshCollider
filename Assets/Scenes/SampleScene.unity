@@ -10310,8 +10310,8 @@ MonoBehaviour:
   - {fileID: 8773037225374719684, guid: 59d72c97af3bb6249b6daeeb35e2bba9, type: 3}
   - {fileID: 8773037225374719684, guid: ce63a0dba906e974abe2e6dda60f83bd, type: 3}
   - {fileID: 1463744008428782684, guid: 315599b219f1c5b4c898db861e97b26b, type: 3}
-  bulletSpeed: 4
-  fireRate: 0.1
+  bulletSpeed: 0.5
+  fireRate: 0.5
   Target: {fileID: 543450651653879162}
 --- !u!43 &1007473164
 Mesh:

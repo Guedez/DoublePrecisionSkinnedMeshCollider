@@ -1,4 +1,6 @@
+using Unity.Mathematics;
 using UnityEngine;
+using Random = UnityEngine.Random;
 
 public sealed class MouseFollowCameraShooter : MonoBehaviour {
     [Header("Camera Look Settings")] [Tooltip("Maximum angle deviation from initial forward direction in degrees")]
@@ -34,6 +36,19 @@ public sealed class MouseFollowCameraShooter : MonoBehaviour {
         HandleBulletSwitching();
         HandleShooting();
         UpdateCameraLook();
+    }
+
+    void LateUpdate() {
+        float Scale = transform.lossyScale.x;
+        Vector3 P = transform.position;
+        for (int i = 0; i < 100; i++) {
+            if (CollisionCalculatorManager.RaycastNow((float3)P, (float3)transform.forward * (100 * Scale) + (float3)Random.insideUnitSphere * Scale, float.MaxValue, out CollisionResult Result)) {
+                Debug.DrawLine(P, Result.Position());
+            }
+        }
+        // if (CollisionCalculatorManager.RaycastNow((float3)P, (float3)transform.forward * (100 * Scale), float.MaxValue, out CollisionResult Result)) {
+        //     Debug.DrawLine(P, Result.Position());
+        // }
     }
 
     void HandleBulletSwitching() {
