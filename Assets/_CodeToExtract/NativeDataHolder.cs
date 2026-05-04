@@ -20,6 +20,8 @@ public sealed class NativeDataHolder : IDisposable {
     public NativeArray<double3x2> BoneBounds;
     public NativeParallelMultiHashMap<int, int> BoneToTriangles;
     public NativeParallelMultiHashMap<int, int> TriangleToBones;
+    public NativeArray<int> UniqueBoneToTriangle;
+    public NativeArray<int2> UniqueBoneToTriangleStartIndexAndSize;
 
     public void Dispose() {
         Bindposes.Dispose();
@@ -38,5 +40,6 @@ public sealed class NativeDataHolder : IDisposable {
         BoneLocalToWorld.Dispose();
         BoneToTriangles.Dispose();
         TriangleToBones.Dispose();
+        UniqueBoneToTriangle.Dispose();
     }
 }

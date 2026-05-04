@@ -10310,8 +10310,8 @@ MonoBehaviour:
   - {fileID: 8773037225374719684, guid: 59d72c97af3bb6249b6daeeb35e2bba9, type: 3}
   - {fileID: 8773037225374719684, guid: ce63a0dba906e974abe2e6dda60f83bd, type: 3}
   - {fileID: 1463744008428782684, guid: 315599b219f1c5b4c898db861e97b26b, type: 3}
-  bulletSpeed: 0.5
-  fireRate: 0.5
+  bulletSpeed: 100
+  fireRate: 0.1
   Target: {fileID: 543450651653879162}
 --- !u!43 &1007473164
 Mesh:
@@ -14229,7 +14229,6 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 665ad1c30e41849408a247fb2479b1c2, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::CollisionCalculatorManager
-  AnyExists: 0
 --- !u!4 &1142117280
 Transform:
   m_ObjectHideFlags: 0

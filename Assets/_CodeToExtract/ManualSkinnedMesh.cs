@@ -116,12 +116,14 @@ public sealed class ManualSkinnedMesh : IDisposable {
 
         public NativeParallelMultiHashMap<int, int> BoneToTrianglesWriter;
         public NativeParallelMultiHashMap<int, int> TriangleToBonesWriter;
+        public NativeParallelMultiHashMap<int, int> UniqueBoneToTriangle;
 
         public void Execute() {
             int L = Triangles.Length / 3;
             for (int t = 0; t < L; t++) {
                 FixedList128Bytes<int> bonesInTri = new FixedList128Bytes<int>();
 
+                UniqueBoneToTriangle.Add(GetDominantBoneForTriangle(Triangles[t * 3], Triangles[t * 3 + 1], Triangles[t * 3 + 2]), t);
                 for (int vLocal = 0; vLocal < 3; vLocal++) {
                     int vertIndex = Triangles[t * 3 + vLocal];
                     BoneWeight bw = BoneWeights[vertIndex];
@@ -140,12 +142,56 @@ public sealed class ManualSkinnedMesh : IDisposable {
         }
 
         [BurstCompile]
+        private int GetDominantBoneForTriangle(int v0, int v1, int v2) {
+            // Simple but effective: dominant bone across the three vertices
+            // (boneIndex0 is usually the strongest since weights are sorted)
+            int b0 = BoneWeights[v0].boneIndex0;
+            int b1 = BoneWeights[v1].boneIndex0;
+            int b2 = BoneWeights[v2].boneIndex0;
+
+            // Could do weighted majority, but this is fast and sufficient for most cases
+            if (b0 == b1 && b1 == b2) return b0;
+
+            // Quick vote
+            if (b0 == b1) return b0;
+            if (b1 == b2) return b1;
+            if (b0 == b2) return b0;
+
+            return b0; // fallback to first vertex
+        }
+
+        [BurstCompile]
         static void TryAddUnique(ref FixedList128Bytes<int> list, int value) {
             for (int i = 0; i < list.Length; i++) {
                 if (list[i] == value)
                     return;
             }
             list.Add(value);
+        }
+    }
+
+    [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
+    public struct SerializeTriangleToBoneAssociationsJob : IJob {
+        public NativeParallelMultiHashMap<int, int> TempTriangleContainer;
+        public NativeArray<int> UniqueBoneToTriangle;
+        public NativeArray<int2> UniqueBoneToTriangleStartIndexAndSize;
+
+        public void Execute() {
+            (NativeArray<int> Array, int Count) = TempTriangleContainer.GetUniqueKeyArray(Allocator.Temp);
+            int StartI = 0;
+            for (int i = 0; i < Count; i++) {
+                int CIndex = StartI;
+                int TotalI = 0;
+                if (TempTriangleContainer.TryGetFirstValue(Array[i], out int V, out NativeParallelMultiHashMapIterator<int> E)) {
+                    do {
+                        UniqueBoneToTriangle[CIndex++] = V;
+                        TotalI++;
+                    } while (TempTriangleContainer.TryGetNextValue(out V, ref E));
+                    UniqueBoneToTriangleStartIndexAndSize[Array[i]] = new int2(StartI, TotalI);
+                }
+                StartI = CIndex;
+            }
+            Array.Dispose();
         }
     }
 
@@ -156,7 +202,10 @@ public sealed class ManualSkinnedMesh : IDisposable {
         // Allocate maps
         NativeDataHolder.BoneToTriangles = new NativeParallelMultiHashMap<int, int>(boneCount * 10, Allocator.Persistent); // rough estimate
         NativeDataHolder.TriangleToBones = new NativeParallelMultiHashMap<int, int>(triangleCount * 3, Allocator.Persistent);
+        NativeDataHolder.UniqueBoneToTriangle = new NativeArray<int>(triangleCount, Allocator.Persistent);
+        NativeDataHolder.UniqueBoneToTriangleStartIndexAndSize = new NativeArray<int2>(boneCount, Allocator.Persistent);
 
+        NativeParallelMultiHashMap<int, int> TempTriangleContainer = new NativeParallelMultiHashMap<int, int>(triangleCount, Allocator.Persistent);
 
         var job = new BuildBoneTriangleAssociationsJob {
             OriginalPositions = NativeDataHolder.OriginalPositions,
@@ -164,10 +213,17 @@ public sealed class ManualSkinnedMesh : IDisposable {
             BoneWeights = NativeDataHolder.BoneWeights,
             MinBoneInfluence = MinBoneInfluence,
             BoneToTrianglesWriter = NativeDataHolder.BoneToTriangles,
-            TriangleToBonesWriter = NativeDataHolder.TriangleToBones
+            TriangleToBonesWriter = NativeDataHolder.TriangleToBones,
+            UniqueBoneToTriangle = TempTriangleContainer
         };
 
-        return job.Schedule();
+        var job2 = new SerializeTriangleToBoneAssociationsJob {
+            TempTriangleContainer = TempTriangleContainer,
+            UniqueBoneToTriangle = NativeDataHolder.UniqueBoneToTriangle,
+            UniqueBoneToTriangleStartIndexAndSize = NativeDataHolder.UniqueBoneToTriangleStartIndexAndSize
+        };
+
+        return TempTriangleContainer.Dispose(job2.Schedule(job.Schedule()));
     }
 
     public JobHandle Skin(NativeArray<double4x4> BoneMatricesDouble, bool Visualizer, bool UseUnityMeshCollider, float MinBoneInfluence, double4x4 rootMatrixDouble, JobHandle Bone) {

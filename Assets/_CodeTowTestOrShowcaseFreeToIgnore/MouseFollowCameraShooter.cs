@@ -41,10 +41,29 @@ public sealed class MouseFollowCameraShooter : MonoBehaviour {
     void LateUpdate() {
         float Scale = transform.lossyScale.x;
         Vector3 P = transform.position;
-        for (int i = 0; i < 100; i++) {
-            if (CollisionCalculatorManager.RaycastNow((float3)P, (float3)transform.forward * (100 * Scale) + (float3)Random.insideUnitSphere * Scale, float.MaxValue, out CollisionResult Result)) {
-                Debug.DrawLine(P, Result.Position());
+        if (Random.value > 0.5f) {
+            for (int i = 0; i < 100; i++) {
+                float3 Target = (float3)transform.forward * (100 * Scale) + (float3)Random.insideUnitSphere * Scale;
+                if (CollisionCalculatorManager.RaycastNow((float3)P, Target, float.MaxValue, out CollisionResult Result)) {
+                    Debug.DrawLine(P, Result.Position());
+                } else {
+                    Debug.DrawLine(P, Target, Color.red);
+                }
             }
+        } else {
+            RaycastRequest[] R = new RaycastRequest[100];
+            for (int i = 0; i < 100; i++) {
+                float3 Target = (float3)transform.forward * (100 * Scale) + (float3)Random.insideUnitSphere * Scale;
+                R[i] = new RaycastRequest((float3)P, Target, float.MaxValue, (ManualSkinnedMesh, TriangleIndex, TriangleBarycentric, CollisionResult) => {
+                    if (CollisionResult.Hit) {
+                        Debug.DrawLine(P, CollisionResult.Position());
+                    } else {
+                        Debug.DrawLine(P, Target, Color.red);
+                    }
+                });
+                R[i].Request.EndPosition = Target;
+            }
+            CollisionCalculatorManager.BatchRaycastNow(R);//about 3~4x faster. I think it should be 6~7x faster but I don't get why it is not. Total multi thread time is 10~ms longer than single thread
         }
         // if (CollisionCalculatorManager.RaycastNow((float3)P, (float3)transform.forward * (100 * Scale), float.MaxValue, out CollisionResult Result)) {
         //     Debug.DrawLine(P, Result.Position());

@@ -41,6 +41,7 @@ public static class SweptTriangleCollisions {
         if (t < 0.0 || t > 1.0)
             return false; // Intersection is outside the segment
 
+        t *= math.length(dir);
         double w = 1.0 - u - v;
         barycentric = new double3(w, u, v);
 
