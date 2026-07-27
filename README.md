@@ -18,12 +18,13 @@ The exact collisions between moving triangles and objects. The results produced 
 2.c: Move the collider the same amount the triangle moved, then raycast towards original position (Detects when the mesh moved into the object)<br>
 
 <h1><b>How it works (LONG):</b></h1>
-1: Schedule the skinning to happen
-1.*1: This should happen after all IK calculations or anything that moves/animates the mesh for this frame
-2: Collect all ICollidableToTrack and raycast requests
-3: Compute the skinning and the collisions (Burst compiled)
-4: Report to ICollidableToTrack all collisions one at a time
-5: Report to ICollidableToTrack that all collisions have been reported and it can now process them
+1: Schedule the skinning to happen<br>
+1.*1: This should happen after all IK calculations or anything that moves/animates the mesh for this frame<br>
+2: Collect all ICollidableToTrack and raycast requests<br>
+3: Compute the skinning and the collisions (Burst compiled)<br>
+4: Report to ICollidableToTrack all collisions one at a time<br>
+5: Report to ICollidableToTrack that all collisions have been reported and it can now process them<br>
+EXPLANATION UNDER CONSTRUCTION
 
 
 <h1><b>Installation:</b></h1>
